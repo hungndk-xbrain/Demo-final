@@ -1,0 +1,54 @@
+# Xora Resolve EKS connector - lớp 3 (Kubernetes RBAC).
+# Rules theo bản hiện tại trong docs Xora (connectors/kubernetes, cùng bộ quyền connector EKS mô tả):
+# typed tools + Run command (get/describe/logs/events). Không Secret, không ConfigMap, không exec, chỉ get/list.
+# Nếu drawer EKS của Xora (panel Kubernetes access) hiện bản khác thì lấy bản trong drawer.
+# Group xora-reader <- access entry của role arn:aws:iam::629149146950:role/xora-eks-reader (khai trong infra/cluster.yaml).
+# Apply (cluster admin): kubectl apply -f xora-reader-rbac.yaml
+# Check:                kubectl auth can-i get pods --all-namespaces --as=xora-check --as-group=xora-reader   -> yes
+#                       kubectl auth can-i get secrets --all-namespaces --as=xora-check --as-group=xora-reader -> no
+# Gỡ khi huỷ demo:      kubectl delete -f xora-reader-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: xora-reader
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "persistentvolumeclaims", "nodes", "namespaces", "endpoints"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["controllerrevisions"]
+    verbs: ["list"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: xora-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: xora-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: xora-reader

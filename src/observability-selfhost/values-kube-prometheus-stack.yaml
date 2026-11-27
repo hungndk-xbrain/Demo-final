@@ -1,0 +1,47 @@
+# Option B: Prometheus + Grafana chạy ngay trong cluster (chart prometheus-community/kube-prometheus-stack).
+# CHƯA CHẠY THỬ. Đọc final/02-DUNG-SERVER.md mục B trước khi cài.
+# Cài:  helm upgrade --install kps prometheus-community/kube-prometheus-stack -n monitoring --create-namespace -f values-kube-prometheus-stack.yaml --set grafana.adminPassword=<mat-khau-manh>
+# Không có Loki: log cho Xora đi qua connector EKS (pods/log), connector Grafana chỉ đọc 1 datasource (Prometheus).
+
+alertmanager:
+  enabled: false            # alert do Grafana quản lý, gửi webhook thẳng tới Xora
+
+prometheus:
+  prometheusSpec:
+    retention: 3d
+    scrapeInterval: 30s     # rate(...[2m]) cần >= 4 mẫu
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits:   { memory: 1Gi }
+    # Không khai storageSpec: dùng emptyDir (cluster không cài EBS CSI driver). Pod Prometheus restart = mất dữ liệu.
+
+grafana:
+  defaultDashboardsEnabled: false
+  grafana.ini:
+    server:
+      root_url: https://GRAFANA_DOMAIN     # thay bằng domain thật, Xora cần https:// không path
+    auth.anonymous:
+      enabled: false
+    users:
+      allow_sign_up: false
+  service:
+    type: LoadBalancer
+    port: 443
+    targetPort: 3000
+    annotations:
+      service.beta.kubernetes.io/aws-load-balancer-type: nlb
+      service.beta.kubernetes.io/aws-load-balancer-ssl-cert: ACM_CERT_ARN   # cert ACM cho GRAFANA_DOMAIN
+      service.beta.kubernetes.io/aws-load-balancer-ssl-ports: "443"
+      service.beta.kubernetes.io/aws-load-balancer-backend-protocol: tcp
+    # Hỏi vendor IP đi ra của Xora gateway rồi khoá lại; để trống = mở internet, chỉ còn đăng nhập Grafana bảo vệ.
+    loadBalancerSourceRanges: []
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { memory: 512Mi }
+
+kube-state-metrics:
+  metricLabelsAllowlist:
+    - pods=[service,app.kubernetes.io/name]
+  # Thêm change-cause của ReplicaSet (Xora thấy lý do của revision); chưa kiểm hiệu quả.
+  metricAnnotationsAllowList:
+    - replicasets=[kubernetes.io/change-cause]

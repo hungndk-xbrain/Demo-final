@@ -1,0 +1,121 @@
+# alert-rules.yaml - Grafana-managed alert rules cho SDO-119 (contract mục 6).
+# Định dạng: Grafana alerting file provisioning / export (apiVersion: 1).
+# Prometheus datasource UID = grafanacloud-prom (stack cleverocean728, đã thay 2026-11-18).
+# Dòng PromQL expr phải giống contract mục 5 (b3 kiểm bằng script so sánh).
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: sdo119-eks
+    folder: xora-demo
+    interval: 1m
+    rules:
+      - uid: eks-pod-high-cpu
+        title: EKSPodHighCPU
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        keepFiringFor: 0s
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              datasource: { type: prometheus, uid: grafanacloud-prom }
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+              editorMode: code
+              expr: |-
+                100 *
+                  sum by (cluster, namespace, pod, container, service) (
+                    rate(container_cpu_usage_seconds_total{cluster="xora-eks-demo", namespace="demo-load", container!=""}[2m])
+                  )
+                /
+                  sum by (cluster, namespace, pod, container, service) (
+                    kube_pod_container_resource_limits{cluster="xora-eks-demo", namespace="demo-load", resource="cpu", unit="core"}
+                  )
+          - refId: B
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              datasource: { type: __expr__, uid: __expr__ }
+              expression: A
+              reducer: last
+              settings: { mode: dropNN }
+          - refId: C
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              datasource: { type: __expr__, uid: __expr__ }
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [85] }
+        labels:
+          severity: warning
+          cluster: xora-eks-demo
+        annotations:
+          summary: 'CPU của {{ $labels.service }} trên 85% CPU limit'
+          description: 'CPU của pod {{ $labels.pod }} (service {{ $labels.service }}) đang ở {{ printf "%.1f" $values.A.Value }}% CPU limit (ngưỡng 85%).'
+      - uid: eks-pod-high-memory
+        title: EKSPodHighMemory
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        keepFiringFor: 0s
+        isPaused: false
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: grafanacloud-prom
+            model:
+              refId: A
+              datasource: { type: prometheus, uid: grafanacloud-prom }
+              instant: true
+              range: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+              editorMode: code
+              expr: |-
+                100 *
+                  max by (cluster, namespace, pod, container, service) (
+                    container_memory_working_set_bytes{cluster="xora-eks-demo", namespace="demo-load", container!=""}
+                  )
+                /
+                  max by (cluster, namespace, pod, container, service) (
+                    kube_pod_container_resource_limits{cluster="xora-eks-demo", namespace="demo-load", resource="memory", unit="byte"}
+                  )
+          - refId: B
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              datasource: { type: __expr__, uid: __expr__ }
+              expression: A
+              reducer: last
+              settings: { mode: dropNN }
+          - refId: C
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              datasource: { type: __expr__, uid: __expr__ }
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [80] }
+        labels:
+          severity: warning
+          cluster: xora-eks-demo
+        annotations:
+          summary: 'RAM của {{ $labels.service }} trên 80% memory limit'
+          description: 'Working set của pod {{ $labels.pod }} (service {{ $labels.service }}) đang ở {{ printf "%.1f" $values.A.Value }}% memory limit (ngưỡng 80%).'

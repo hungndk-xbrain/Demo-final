@@ -1,0 +1,180 @@
+# values-k8s-monitoring.yaml
+# Chart: grafana/k8s-monitoring, version 4.6.1 (pin bằng --version 4.6.1 trong install.ps1).
+# Contract: .agent-team\specs\eks-load-sim\contracts\observability-contract.md v1.2
+#
+# KHÔNG có token trong file này. Token và username lấy từ Kubernetes Secret
+# `grafana-cloud-credentials` (namespace monitoring), tạo bởi install.ps1 từ observability\.env.
+# URL của Grafana Cloud (không phải secret) được truyền bằng --set trong install.ps1:
+#   destinations.grafana-metrics.url   <- PROMETHEUS_URL
+#   destinations.grafana-logs.url      <- LOKI_URL
+
+cluster:
+  name: xora-eks-demo   # PHẢI trùng metadata.name trong eksctl config của b1 (contract mục 2)
+
+global:
+  scrapeInterval: 60s   # contract mục 4: global 60s, riêng cAdvisor 30s
+
+destinations:
+  grafana-metrics:
+    type: prometheus
+    url: ""             # được install.ps1 truyền bằng --set
+    auth:
+      type: basic
+      usernameKey: prometheus-username
+      passwordKey: token
+    secret:
+      create: false
+      name: grafana-cloud-credentials
+      namespace: monitoring
+    # Contract mục 3.2: 4 rule đặt label `service` cho MỌI metric, chạy trước WAL.
+    metricProcessingRulesBeforeWAL: true
+    metricProcessingRules: |-
+      // [service-rule 1/4] container khác rỗng -> service = container
+      rule {
+        source_labels = ["container"]
+        regex         = "(.+)"
+        target_label  = "service"
+        replacement   = "$1"
+        action        = "replace"
+      }
+      // [service-rule 2/4] container = POD -> xoá service
+      rule {
+        source_labels = ["container"]
+        regex         = "POD"
+        target_label  = "service"
+        replacement   = ""
+        action        = "replace"
+      }
+      // [service-rule 3/4] node-exporter (chart gắn container="node-exporter") -> service = k8s-node
+      rule {
+        source_labels = ["job"]
+        regex         = "integrations/node_exporter"
+        target_label  = "service"
+        replacement   = "k8s-node"
+        action        = "replace"
+      }
+      // [service-rule 4/4] chưa có service và job là kubelet/resources/cadvisor -> service = k8s-node
+      rule {
+        source_labels = ["service", "job"]
+        separator     = ";"
+        regex         = ";(integrations/kubernetes/kubelet|integrations/kubernetes/resources|integrations/kubernetes/cadvisor)"
+        target_label  = "service"
+        replacement   = "k8s-node"
+        action        = "replace"
+      }
+
+  grafana-logs:
+    type: loki
+    url: ""             # được install.ps1 truyền bằng --set
+    auth:
+      type: basic
+      usernameKey: loki-username
+      passwordKey: token
+    secret:
+      create: false
+      name: grafana-cloud-credentials
+      namespace: monitoring
+
+# --- Metrics: cAdvisor, kubelet, kube-state-metrics ---
+clusterMetrics:
+  enabled: true
+  collector: alloy-metrics
+  cadvisor:
+    enabled: true
+    scrapeInterval: 30s   # rate(...[2m]) cần >= 4 mẫu (contract mục 4)
+  kubelet:
+    enabled: true
+  kubeletResource:
+    enabled: true
+  kube-state-metrics:
+    enabled: true
+  # Control plane của EKS là managed, không scrape.
+  apiServer:
+    enabled: false
+  controlPlane:
+    enabled: false
+
+# --- node-exporter (job integrations/node_exporter) ---
+hostMetrics:
+  enabled: true
+  collector: alloy-metrics
+  linuxHosts:
+    enabled: true
+    source: node-exporter
+
+# --- Logs của pod ---
+podLogsViaLoki:
+  enabled: true
+  collector: alloy-logs
+  # Giới hạn log để giữ Free tier và phí NAT thấp (contract mục 8). Mở rộng nếu cần.
+  namespaces:
+    - demo-load
+    - kube-system
+    - monitoring
+  # Contract mục 3.3: ưu tiên 1 = pod label `service`.
+  # (chart giữ thêm label mặc định app_kubernetes_io_name)
+  labels:
+    service: service
+  # Ưu tiên 2: pod label app.kubernetes.io/name; ưu tiên 3: tên container.
+  # Chỉ chạy khi `service` còn rỗng (regex ";(.+)" khớp khi phần service rỗng).
+  extraDiscoveryRules: |-
+    // [service-rule logs fallback 1] service rỗng -> app.kubernetes.io/name
+    rule {
+      source_labels = ["service", "__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+      separator     = ";"
+      regex         = ";(.+)"
+      target_label  = "service"
+      replacement   = "$1"
+      action        = "replace"
+    }
+    // [service-rule logs fallback 2] service vẫn rỗng -> tên container
+    rule {
+      source_labels = ["service", "container"]
+      separator     = ";"
+      regex         = ";(.+)"
+      target_label  = "service"
+      replacement   = "$1"
+      action        = "replace"
+    }
+
+# --- Kubernetes events (log) với service = k8s-events ---
+clusterEvents:
+  enabled: true
+  collector: alloy-singleton
+  extraLogProcessingStages: |-
+    stage.static_labels {
+      values = {
+        service = "k8s-events",
+      }
+    }
+
+# Dùng Alloy Operator (mặc định của chart v4) và 3 collector theo contract mục 1.
+telemetryServices:
+  kube-state-metrics:
+    deploy: true
+  node-exporter:
+    deploy: true
+
+alloy-operator:
+  deploy: true
+
+collectors:
+  alloy-metrics:
+    presets: [clustered, statefulset]
+    # replicas = 1 do preset statefulset
+    alloy:
+      resources:
+        requests: { cpu: 100m, memory: 400Mi }
+        limits:   { memory: 800Mi }
+  alloy-logs:
+    presets: [filesystem-log-reader, daemonset]
+    alloy:
+      resources:
+        requests: { cpu: 50m, memory: 128Mi }
+        limits:   { memory: 256Mi }
+  alloy-singleton:
+    presets: [deployment]
+    alloy:
+      resources:
+        requests: { cpu: 25m, memory: 64Mi }
+        limits:   { memory: 128Mi }

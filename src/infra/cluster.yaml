@@ -1,0 +1,70 @@
+# eksctl ClusterConfig cho SDO-119 (Xora demo). Theo design.md mục 2.
+# KHÔNG chạy trực tiếp nếu chưa đọc README.md; dùng up.ps1 / up.sh (có precheck + xác nhận).
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: xora-eks-demo
+  region: us-east-1
+  # Đặt tường minh: eksctl 0.231.0 default là 1.34 (sắp hết standard support).
+  version: "1.37"
+  tags:
+    Project: SDO-119
+    Purpose: xora-demo
+    Owner: manh-cuong
+    DeleteAfter: "2026-11-30"
+
+# STANDARD: không bao giờ tự rơi vào extended support (0.60 USD/giờ). Default của eksctl là EXTENDED.
+upgradePolicy:
+  supportType: STANDARD
+
+iam:
+  withOIDC: true
+
+accessConfig:
+  authenticationMode: API
+  bootstrapClusterCreatorAdminPermissions: true
+  # Người chạy up là admin (bootstrap); đừng khai lại chính user đó ở đây (trùng entry).
+  accessEntries:
+    # Connector EKS của Xora; group xora-reader được bind bởi xora-eks/xora-reader-rbac.yaml.
+    - principalARN: arn:aws:iam::629149146950:role/xora-eks-reader
+      kubernetesGroups:
+        - xora-reader
+
+vpc:
+  # Đúng 1 NAT Gateway (+1 Elastic IP), tường minh dù Single là default.
+  nat:
+    gateway: Single
+  # Public: owner/Hưng dùng kubectl từ laptop. Private: node -> API server đi trong VPC, không qua NAT.
+  clusterEndpoints:
+    publicAccess: true
+    privateAccess: true
+  # Tuỳ chọn hardening: up.ps1/up.sh thay dòng marker bên dưới bằng publicAccessCIDRs
+  # khi biến môi trường EKS_PUBLIC_ACCESS_CIDRS được đặt (danh sách CIDR cách nhau bằng dấu phẩy).
+  # Để trống thì KHÔNG áp dụng. Không ghi IP thật vào file này.
+  #PUBLIC_ACCESS_CIDRS_MARKER
+
+# Bốn add-on mặc định. vpc-cni dùng IRSA (AmazonEKS_CNI_Policy) vì withOIDC: true
+# khiến eksctl không gắn policy này vào node role.
+addons:
+  - name: vpc-cni
+    attachPolicyARNs:
+      - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+  - name: kube-proxy
+  - name: coredns
+  - name: metrics-server
+
+managedNodeGroups:
+  - name: ng-ondemand
+    amiFamily: AmazonLinux2023
+    instanceType: t3.medium
+    minSize: 1
+    desiredCapacity: 2
+    maxSize: 3
+    # Node ở private subnet, không có public IPv4.
+    privateNetworking: true
+    volumeSize: 30
+    volumeType: gp3
+    volumeEncrypted: true
+    disableIMDSv1: true
+    # Không khai báo ssh (tắt). Không có Cluster Autoscaler: scale tay bằng scale.ps1.
